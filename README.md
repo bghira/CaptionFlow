@@ -167,6 +167,30 @@ Options:
 * **resilient**: detects disconnects, abandons the current chunk cleanly, clears queues, reconnects, and resumes.
 * **batched generate()**: images are resized down for consistent batching; each image can get multiple captions (one per prompt).
 
+#### Florence-2 caption worker
+
+Install the captioning dependencies and start the worker with
+`caption-flow worker --florence2 --config worker.yaml` or set
+`worker.florence2: true`. Use `--gpu-id` to select one CUDA device. This
+worker loads the native Transformers model in FP16 and uses greedy decoding.
+
+```yaml
+orchestrator:
+  inference:
+    model: florence-community/Florence-2-large
+    revision: 4271c66b88cdbc05735372ec13b2360108de5317
+    batch_size: 16
+    inference_prompts: ["<MORE_DETAILED_CAPTION>"]
+    sampling: {max_tokens: 128}
+```
+
+This backend supports a single stage. Use the task tokens `<CAPTION>`,
+`<DETAILED_CAPTION>` or `<MORE_DETAILED_CAPTION>` for captions and retries.
+Use a checkpoint with native Transformers support. The worker does not
+load custom repository code. For transcribing speech bubbles that contain
+refusal phrases, set `output_processing.refusal_markers: []` after reviewing
+the tradeoff of disabling refusal detection.
+
 #### Model-native multimodal chat
 
 For a vision model with a vLLM chat template, set `input_mode: chat` on the
