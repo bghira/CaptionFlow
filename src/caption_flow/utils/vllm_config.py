@@ -58,6 +58,14 @@ class VLLMConfigManager:
     # Fields that require full vLLM reload
     RELOAD_REQUIRED_FIELDS = {
         "model",
+        "input_mode",
+        "trust_remote_code",
+        "revision",
+        "max_num_seqs",
+        "enable_prefix_caching",
+        "generation_config",
+        "engram_config",
+        "kv_cache_dtype",
         "tensor_parallel_size",
         "max_model_len",
         "dtype",
@@ -73,6 +81,7 @@ class VLLMConfigManager:
     # Fields that can be updated without reload
     RUNTIME_UPDATEABLE_FIELDS = {
         "batch_size",
+        "chat_template_kwargs",
         "sampling",
         "inference_prompts",
         "refusal_markers",
@@ -152,7 +161,7 @@ class VLLMConfigManager:
         """Extract vLLM initialization parameters from config."""
         params = {
             "model": vllm_config["model"],
-            "trust_remote_code": True,
+            "trust_remote_code": vllm_config.get("trust_remote_code", True),
             "tensor_parallel_size": vllm_config.get("tensor_parallel_size", 1),
             "max_model_len": vllm_config.get("max_model_len", 16384),
             "enforce_eager": vllm_config.get("enforce_eager", True),
@@ -162,6 +171,12 @@ class VLLMConfigManager:
             "disable_mm_preprocessor_cache": vllm_config.get("disable_mm_preprocessor_cache", True),
         }
         for optional_key in (
+            "revision",
+            "max_num_seqs",
+            "enable_prefix_caching",
+            "generation_config",
+            "engram_config",
+            "kv_cache_dtype",
             "mm_processor_cache_gb",
             "mm_processor_cache_type",
             "mm_shm_cache_max_object_size_mb",
@@ -179,7 +194,10 @@ class VLLMConfigManager:
             return True
 
         # Tokenizer/processor depend on the model
-        return old_config.get("model") != new_config.get("model")
+        return any(
+            old_config.get(k) != new_config.get(k)
+            for k in ("model", "revision", "trust_remote_code", "input_mode")
+        )
 
     def update_runtime_config(
         self, vllm_instance, old_config: Dict[str, Any], new_config: Dict[str, Any]

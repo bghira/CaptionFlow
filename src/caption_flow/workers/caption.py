@@ -125,35 +125,16 @@ class MultiStageVLLMManager:
         if stage.gpu_memory_utilization is not None:
             model_config["gpu_memory_utilization"] = stage.gpu_memory_utilization
 
-        # Load tokenizer and processor
-        self.tokenizers[model_name] = AutoTokenizer.from_pretrained(
-            model_name, trust_remote_code=True
-        )
-        self.processors[model_name] = AutoProcessor.from_pretrained(
-            model_name, trust_remote_code=True
-        )
-
-        # Initialize LLM
-        vllm_params = {
-            "model": model_name,
-            "trust_remote_code": True,
-            "tensor_parallel_size": model_config.get("tensor_parallel_size", 1),
-            "max_model_len": model_config.get("max_model_len", 16384),
-            "enforce_eager": model_config.get("enforce_eager", True),
-            "gpu_memory_utilization": model_config.get("gpu_memory_utilization", 0.92),
-            "dtype": model_config.get("dtype", "float16"),
-            "limit_mm_per_prompt": model_config.get("limit_mm_per_prompt", {"image": 1}),
-            "disable_mm_preprocessor_cache": model_config.get(
-                "disable_mm_preprocessor_cache", True
-            ),
-        }
-        for optional_key in (
-            "mm_processor_cache_gb",
-            "mm_processor_cache_type",
-            "mm_shm_cache_max_object_size_mb",
-        ):
-            if model_config.get(optional_key) is not None:
-                vllm_params[optional_key] = model_config[optional_key]
+        vllm_params = VLLMConfigManager().get_vllm_init_params(model_config)
+        if model_config.get("input_mode") == "chat":
+            # LLM.chat owns both tokenization and model-specific image processing.
+            self.tokenizers[model_name] = self.processors[model_name] = None
+        else:
+            kwargs = {"trust_remote_code": vllm_params["trust_remote_code"]}
+            if "revision" in vllm_params:
+                kwargs["revision"] = vllm_params["revision"]
+            self.tokenizers[model_name] = AutoTokenizer.from_pretrained(model_name, **kwargs)
+            self.processors[model_name] = AutoProcessor.from_pretrained(model_name, **kwargs)
 
         self.models[model_name] = LLM(**self._filter_engine_args(vllm_params, EngineArgs))
         logger.info(f"Model {model_name} loaded successfully")
@@ -504,6 +485,10 @@ class CaptionWorker(BaseWorker):
 
     def _parse_stages_config(self, vllm_config: Dict[str, Any]) -> List[ProcessingStage]:
         """Parse stages configuration from vLLM config."""
+        if vllm_config.get("input_mode", "legacy") not in ("legacy", "chat"):
+            raise ValueError("input_mode must be legacy or chat")
+        if not isinstance(vllm_config.get("chat_template_kwargs", {}), dict):
+            raise ValueError("chat_template_kwargs must be a mapping")
         stages_config = vllm_config.get("stages", [])
         default_retry_sampling = vllm_config.get("retry_sampling")
         if default_retry_sampling is not None and not isinstance(default_retry_sampling, dict):
@@ -613,29 +598,25 @@ class CaptionWorker(BaseWorker):
             raise RuntimeError("vLLM config not received")
 
         os.environ.setdefault("VLLM_ENABLE_V1_MULTIPROCESSING", "0")
-        os.environ["CUDA_VISIBLE_DEVICES"] = str(self.gpu_id)
+        # Only the worker may opt into exposing multiple devices.
+        devices = self.config.get("gpu_ids")
+        if devices is None:
+            devices = [self.gpu_id]
+        elif (
+            not isinstance(devices, list)
+            or not devices
+            or any(type(i) is not int or i < 0 for i in devices)
+            or len(set(devices)) != len(devices)
+        ):
+            raise ValueError("worker.gpu_ids must be a nonempty list of distinct GPU indices")
+        os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, devices))
 
         # Initialize model manager
         self.model_manager = MultiStageVLLMManager(self.gpu_id)
 
         # Get base config for models
         logger.info(f"vLLM config: {self.vllm_config}")
-        base_config = {
-            "tensor_parallel_size": self.vllm_config.get("tensor_parallel_size", 1),
-            "max_model_len": self.vllm_config.get("max_model_len", 16384),
-            "dtype": self.vllm_config.get("dtype", "float16"),
-            "gpu_memory_utilization": self.vllm_config.get("gpu_memory_utilization", 0.92),
-            "enforce_eager": self.vllm_config.get("enforce_eager", True),
-            "disable_mm_preprocessor_cache": self.vllm_config.get(
-                "disable_mm_preprocessor_cache", True
-            ),
-            "limit_mm_per_prompt": self.vllm_config.get("limit_mm_per_prompt", {"image": 1}),
-            "mm_processor_cache_gb": self.vllm_config.get("mm_processor_cache_gb"),
-            "mm_processor_cache_type": self.vllm_config.get("mm_processor_cache_type"),
-            "mm_shm_cache_max_object_size_mb": self.vllm_config.get(
-                "mm_shm_cache_max_object_size_mb"
-            ),
-        }
+        base_config = self.vllm_config.copy()
 
         base_sampling = self.vllm_config.get("sampling", {})
 
@@ -1134,6 +1115,10 @@ class CaptionWorker(BaseWorker):
         except KeyError as error:
             logger.error("Model not found during batch processing: %s", error)
             return []
+        if self.vllm_config.get("input_mode") == "chat":
+            # The legacy token estimate requires a separate Qwen processor.
+            # Chat requests are validated by vLLM after it applies the template.
+            return batch
         max_length = stage.max_model_len or self.vllm_config.get("max_model_len", 16384)
         processable, too_long = self._validate_and_split_batch(
             batch, stage, processor, tokenizer, sampling, max_length
@@ -1169,20 +1154,32 @@ class CaptionWorker(BaseWorker):
             sampling = self.model_manager.create_sampling_params(
                 stage, self.vllm_config.get("sampling", {}), retry=True
             )
-        inputs = [
-            self._build_vllm_input(
-                (
-                    None
-                    if retry and stage.retry_without_image
-                    else ImageProcessor.prepare_for_inference(request.item)
-                ),
-                request.prompt,
-                processor,
-                tokenizer,
-            )
+        images = [
+            None
+            if retry and stage.retry_without_image
+            else ImageProcessor.prepare_for_inference(request.item)
             for request in requests
         ]
-        outputs = llm.generate(inputs, sampling)
+        if self.vllm_config.get("input_mode") == "chat":
+            conversations = []
+            for image, request in zip(images, requests, strict=True):
+                content = []
+                if image is not None:
+                    content.append({"type": "image_pil", "image_pil": image.convert("RGB")})
+                content.append({"type": "text", "text": request.prompt})
+                conversations.append([{"role": "user", "content": content}])
+            outputs = llm.chat(
+                conversations,
+                sampling_params=sampling,
+                chat_template_kwargs=self.vllm_config.get("chat_template_kwargs", {}),
+                use_tqdm=False,
+            )
+        else:
+            inputs = [
+                self._build_vllm_input(image, request.prompt, processor, tokenizer)
+                for image, request in zip(images, requests, strict=True)
+            ]
+            outputs = llm.generate(inputs, sampling)
         if len(outputs) != len(requests):
             raise RuntimeError("vLLM returned a different number of results than requests")
         return [output.outputs[0].text if output.outputs else "" for output in outputs]

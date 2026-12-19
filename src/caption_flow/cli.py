@@ -404,6 +404,9 @@ def worker(ctx, config: Optional[str], **kwargs):
         if kwargs.get(key) is not None:
             config_data[key] = kwargs[key]
 
+    if kwargs.get("gpu_id") is not None:
+        config_data.pop("gpu_ids", None)
+
     if kwargs.get("no_verify_ssl"):
         config_data["verify_ssl"] = False
 
