@@ -167,6 +167,43 @@ Options:
 * **resilient**: detects disconnects, abandons the current chunk cleanly, clears queues, reconnects, and resumes.
 * **batched generate()**: images are resized down for consistent batching; each image can get multiple captions (one per prompt).
 
+#### Mixed-precision vision layers
+
+When a converted checkpoint uses stale module names, check the worker startup
+log for a BF16 vision weight being loaded into an INT8 parameter. For example,
+vLLM 0.33 loads the Gemma 4 Unified patch projection as
+`vision_embedder.patch_dense`. Some compressed-tensors checkpoints only
+exclude the original `model.embed_vision.patch_dense` name. The resulting
+captions can describe detailed images as blank.
+
+Use `orchestrator.vllm.hf_overrides` to pass corrected model metadata to vLLM.
+For dictionary fields such as `quantization_config`, vLLM 0.33 replaces the
+whole mapping. Copy the full configuration from the pinned checkpoint and
+append the missing name to its existing ignore list. This example produces
+the YAML fragment for one specific checkpoint.
+
+```python
+import json
+from pathlib import Path
+
+import yaml
+from huggingface_hub import hf_hub_download
+
+repo = "nmilosev/gemma-4-12B-it-quantized.w8a8"
+revision = "c4bf2667cd3e326d849caa328392fe391d218dad"
+path = hf_hub_download(repo, "config.json", revision=revision)
+quant = json.loads(Path(path).read_text())["quantization_config"]
+quant["ignore"].append("vision_embedder.patch_dense")
+print(yaml.safe_dump({
+    "model": repo, "revision": revision, "dtype": "bfloat16", "input_mode": "chat",
+    "hf_overrides": {"quantization_config": quant},
+}))
+```
+
+Add the fragment under the inference configuration alongside your prompts
+and batch settings. Verify the INT8 kernel selection, check that the vision
+weight warning is gone, and review a few captions before processing a dataset.
+
 #### Florence-2 caption worker
 
 Install the captioning dependencies and start the worker with

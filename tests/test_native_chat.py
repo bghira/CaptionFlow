@@ -144,3 +144,30 @@ def test_cli_gpu_id_overrides_device_list():
     assert result.exit_code == 0, result.output
     assert cls.call_args.args[0]["gpu_id"] == 0
     assert "gpu_ids" not in cls.call_args.args[0]
+
+
+def test_mixed_precision_vision_override():
+    manager = VLLMConfigManager()
+    config = {"model": "local", "input_mode": "chat"}
+    # Quantization metadata can refer to the pre-conversion module name.
+    ignore = ["model.embed_vision.patch_dense", "vision_embedder.patch_dense"]
+    override = {"quantization_config": {"quant_method": "compressed-tensors", "ignore": ignore}}
+    changed = {**config, "hf_overrides": override}
+    assert "hf_overrides" not in manager.get_vllm_init_params(config)
+    assert manager.get_vllm_init_params(changed)["hf_overrides"] == override
+    # Engine setup can mutate quantization metadata. A reconnect must not reload the model.
+    args = manager.get_vllm_init_params(changed)
+    args["hf_overrides"]["quantization_config"]["ignore"].clear()
+    assert changed["hf_overrides"]["quantization_config"]["ignore"] == [
+        "model.embed_vision.patch_dense",
+        "vision_embedder.patch_dense",
+    ]
+    assert manager.should_reload_vllm(config, changed)
+    assert manager.should_reload_vllm(changed, config)
+    with pytest.raises(ValueError, match="hf_overrides"):
+        manager.get_vllm_init_params({**config, "hf_overrides": "invalid"})
+
+    with pytest.raises(ValueError, match="quant_method"):
+        manager.get_vllm_init_params(
+            {**config, "hf_overrides": {"quantization_config": {"ignore": ignore}}}
+        )
