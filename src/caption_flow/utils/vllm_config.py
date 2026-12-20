@@ -1,6 +1,7 @@
 """vLLM configuration management utilities."""
 
 import logging
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -66,6 +67,7 @@ class VLLMConfigManager:
         "generation_config",
         "engram_config",
         "kv_cache_dtype",
+        "hf_overrides",
         "tensor_parallel_size",
         "max_model_len",
         "dtype",
@@ -159,6 +161,16 @@ class VLLMConfigManager:
 
     def get_vllm_init_params(self, vllm_config: Dict[str, Any]) -> Dict[str, Any]:
         """Extract vLLM initialization parameters from config."""
+        if not isinstance(vllm_config.get("hf_overrides", {}), dict):
+            raise ValueError("hf_overrides must be a mapping")
+        overrides = vllm_config.get("hf_overrides", {})
+        if "quantization_config" in overrides:
+            quant = overrides["quantization_config"]
+            if not isinstance(quant, dict) or not quant.get("quant_method"):
+                raise ValueError(
+                    "hf_overrides.quantization_config replaces the entire mapping. "
+                    "Include the checkpoint quant_method and its full quantization settings."
+                )
         params = {
             "model": vllm_config["model"],
             "trust_remote_code": vllm_config.get("trust_remote_code", True),
@@ -177,12 +189,13 @@ class VLLMConfigManager:
             "generation_config",
             "engram_config",
             "kv_cache_dtype",
+            "hf_overrides",
             "mm_processor_cache_gb",
             "mm_processor_cache_type",
             "mm_shm_cache_max_object_size_mb",
         ):
             if vllm_config.get(optional_key) is not None:
-                params[optional_key] = vllm_config[optional_key]
+                params[optional_key] = deepcopy(vllm_config[optional_key])
 
         return params
 
