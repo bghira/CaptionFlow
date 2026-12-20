@@ -366,7 +366,8 @@ def orchestrator(ctx, config: Optional[str], **kwargs):
     is_flag=True,
     help="Use local BYOK OpenAI-compatible endpoint pool",
 )
-@click.option("--gpu-id", type=int, help="GPU device ID (for vLLM)")
+@click.option("--florence2", is_flag=True, help="Use a Transformers Florence-2 worker")
+@click.option("--gpu-id", type=int, help="GPU device ID (vLLM or Florence-2)")
 @click.option("--precision", help="Model precision (for vLLM)")
 @click.option("--model", help="Model name (for vLLM)")
 @click.option(
@@ -428,28 +429,23 @@ def worker(ctx, config: Optional[str], **kwargs):
 
     # Choose worker type. Provider credentials remain in this worker config and
     # are never included in the orchestrator authentication payload.
-    requested_openai = bool(kwargs.get("openai_compatible"))
-    requested_vllm = bool(kwargs.get("vllm"))
-    if requested_openai and requested_vllm:
-        raise ValueError("Choose only one worker backend: vLLM or OpenAI-compatible")
+    # Explicit backend selection overrides discovered example configuration.
+    backends = ("openai_compatible", "vllm", "florence2")
+    selected = [key for key in backends if kwargs.get(key)] or [
+        key for key in backends if config_data.get(key)
+    ]
+    if len(selected) > 1:
+        raise ValueError("Choose only one worker backend: vLLM, OpenAI-compatible or Florence-2")
 
-    # An explicit CLI backend overrides a backend selected by a discovered
-    # fallback config (for example examples/worker.yaml).
-    if requested_openai or requested_vllm:
-        use_openai_compatible = requested_openai
-        use_vllm = requested_vllm
-    else:
-        use_openai_compatible = bool(config_data.get("openai_compatible"))
-        use_vllm = bool(config_data.get("vllm"))
+    if "florence2" in selected:
+        from .workers.florence import FlorenceWorker
 
-    if use_openai_compatible and use_vllm:
-        raise ValueError("Choose only one worker backend: vLLM or OpenAI-compatible")
-
-    if use_openai_compatible:
+        worker_instance = FlorenceWorker(config_data)
+    elif "openai_compatible" in selected:
         from .workers.openai_compatible import OpenAICompatibleWorker
 
         worker_instance = OpenAICompatibleWorker(config_data)
-    elif use_vllm:
+    elif "vllm" in selected:
         from .workers.caption import CaptionWorker
 
         worker_instance = CaptionWorker(config_data)
