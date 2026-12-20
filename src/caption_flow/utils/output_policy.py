@@ -63,6 +63,7 @@ class OutputPolicy:
     normalize_yxyx_bboxes: bool = False
     deduplicate_json_elements: bool = False
     refusal_markers: tuple[str, ...] = DEFAULT_REFUSAL_MARKERS
+    convert_xyxy_to_yxyx: bool = False
 
     @classmethod
     def from_config(cls, config: Mapping[str, Any], *, partial: bool = False) -> "OutputPolicy":
@@ -120,12 +121,13 @@ class OutputPolicy:
                 logger.warning("Rejecting invalid JSON output: %s", error)
                 return None
             text = repaired
-        if self.normalize_yxyx_bboxes:
-            self._normalize_yxyx_bbox_values(parsed)
+        if self.convert_xyxy_to_yxyx or self.normalize_yxyx_bboxes:
+            self._transform_bboxes(parsed)
         if self.deduplicate_json_elements:
             self._deduplicate_element_arrays(parsed)
         if (
             self.canonicalize_json_output
+            or self.convert_xyxy_to_yxyx
             or self.normalize_yxyx_bboxes
             or self.deduplicate_json_elements
         ):
@@ -166,18 +168,26 @@ class OutputPolicy:
             for child in value:
                 cls._deduplicate_element_arrays(child)
 
-    @classmethod
-    def _normalize_yxyx_bbox_values(cls, value: Any) -> None:
+    def _transform_bboxes(self, value: Any) -> None:
         if isinstance(value, dict):
             bbox = value.get("bbox")
-            if isinstance(bbox, list) and len(bbox) == 4 and all(type(v) is int for v in bbox):
-                ymin, xmin, ymax, xmax = bbox
-                value["bbox"] = [min(ymin, ymax), min(xmin, xmax), max(ymin, ymax), max(xmin, xmax)]
+            if (
+                isinstance(bbox, list)
+                and len(bbox) == 4
+                and all(isinstance(v, int) and not isinstance(v, bool) for v in bbox)
+            ):
+                if self.convert_xyxy_to_yxyx:
+                    x1, y1, x2, y2 = bbox
+                    bbox = [y1, x1, y2, x2]
+                if self.normalize_yxyx_bboxes:
+                    y1, x1, y2, x2 = bbox
+                    bbox = [min(y1, y2), min(x1, x2), max(y1, y2), max(x1, x2)]
+                value["bbox"] = bbox
             for child in value.values():
-                cls._normalize_yxyx_bbox_values(child)
+                self._transform_bboxes(child)
         elif isinstance(value, list):
             for child in value:
-                cls._normalize_yxyx_bbox_values(child)
+                self._transform_bboxes(child)
 
     @staticmethod
     def _repair_json_escapes(text: str) -> str:

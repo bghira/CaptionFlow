@@ -80,6 +80,11 @@ The optional transforms require `validate_json_output: true`:
 - `repair_invalid_json_escapes` escapes only invalid backslashes, preserving
   existing valid escape pairs. It cannot repair truncated JSON.
 - `canonicalize_json_output` emits compact JSON with literal Unicode.
+- `convert_xyxy_to_yxyx` changes each four-integer `bbox` from
+  `[left, top, right, bottom]` to `[top, left, bottom, right]`, including nested
+  elements. Enable it only for a model or stage you have verified emits XYXY.
+  It defaults to false. Conversion preserves scale and runs once before
+  normalization and deduplication. Applying it twice reverses the change.
 - `normalize_yxyx_bboxes` sorts inverted coordinate pairs. It does not infer
   boxes, clamp their range, or assess localization quality.
 - `deduplicate_json_elements` removes exact duplicates from arrays named

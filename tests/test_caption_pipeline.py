@@ -374,6 +374,43 @@ def test_recursive_normalization_deduplicates_after_children_and_preserves_other
     }
 
 
+def test_xyxy_conversion_is_opt_in_and_preserves_inverted_endpoints():
+    text = '{"bbox":[9,7,3,1],"other":[{"bbox":[0,1,2,3]}],"points":[9,7,3,1]}'
+    assert OutputPolicy(validate_json_output=True).process(text) == text
+    policy = OutputPolicy.from_config({"validate_json_output": True, "convert_xyxy_to_yxyx": True})
+    assert json.loads(policy.process(text)) == {
+        "bbox": [7, 9, 1, 3],
+        "other": [{"bbox": [1, 0, 3, 2]}],
+        "points": [9, 7, 3, 1],
+    }
+
+
+def test_xyxy_conversion_skips_non_integer_boxes_and_preserves_inventory():
+    value = {
+        "elements": [{"bbox": b} for b in ([True, 0, 1, 2], [1, 2, 3], [1.5, 2, 3, 4], None)],
+        "watermark_certainty": 0.7,
+        "inventory": {"characters": 1},
+    }
+    policy = OutputPolicy(validate_json_output=True, convert_xyxy_to_yxyx=True)
+    assert json.loads(policy.process(json.dumps(value))) == value
+
+
+def test_both_backends_convert_xyxy_once_before_deduplication(backend):
+    backend.configure(
+        output_processing={
+            "validate_json_output": True,
+            "convert_xyxy_to_yxyx": True,
+            "normalize_yxyx_bboxes": True,
+            "deduplicate_json_elements": True,
+        },
+    )
+    backend.respond(['{"elements":[{"bbox":[9,4,1,7]},{"bbox":[1,4,9,7]}]}'])
+    first = item()
+    assert backend.worker._process_batch_multi_stage([first]) == [
+        (first, {"captions": ['{"elements":[{"bbox":[4,1,7,9]}]}']}),
+    ]
+
+
 def test_output_policy_rejects_unknown_options():
     with pytest.raises(ValueError, match="Unknown output_processing"):
         OutputPolicy.from_config({"unknown": True})

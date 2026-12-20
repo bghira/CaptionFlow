@@ -827,6 +827,7 @@ def test_worker_can_canonicalize_json_and_normalize_yxyx_boxes():
     for option in (
         "repair_invalid_json_escapes",
         "canonicalize_json_output",
+        "convert_xyxy_to_yxyx",
         "normalize_yxyx_bboxes",
         "deduplicate_json_elements",
     ):
