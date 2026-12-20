@@ -167,6 +167,45 @@ Options:
 * **resilient**: detects disconnects, abandons the current chunk cleanly, clears queues, reconnects, and resumes.
 * **batched generate()**: images are resized down for consistent batching; each image can get multiple captions (one per prompt).
 
+#### Model-native multimodal chat
+
+For a vision model with a vLLM chat template, set `input_mode: chat` on the
+orchestrator. This lets vLLM format each image and prompt, including the
+model's image placeholders. The default `legacy` path keeps the existing
+Qwen preprocessing and token-length estimate. Chat mode delegates context
+limits to vLLM, so size the context for both image and text tokens.
+
+```yaml
+orchestrator:
+  vllm:
+    model: RedHatAI/Qwen3.5-9B-quantized.w8a8
+    revision: 15ee61d6a6ef0db370ab4a06e495a8f05dda8524
+    trust_remote_code: false
+    input_mode: chat
+    chat_template_kwargs:
+      enable_thinking: false
+    dtype: bfloat16
+    batch_size: 16
+    max_num_seqs: 16
+    max_model_len: 4096
+    limit_mm_per_prompt: {image: 1, video: 0, audio: 0}
+    sampling: {temperature: 0, max_tokens: 128}
+    inference_prompts:
+      - "Describe the subject, colors, visible text and spatial arrangement."
+```
+
+Use template arguments supported by the selected checkpoint. A change to
+`chat_template_kwargs` applies on the next request. Changing the model,
+revision, input mode or engine parameters reloads the model. Keep a separate
+orchestrator storage directory for each independent labeling pass. Use
+`output_processing.refusal_markers: []` for literal transcription tasks where
+quoted dialogue can contain refusal phrases. This turns off refusal matching.
+
+For tensor parallelism, list the device indices in the worker's own YAML,
+for example `worker.gpu_ids: [0, 1]`, and set
+`orchestrator.vllm.tensor_parallel_size: 2`. Only the local worker configuration
+can select devices. A single-device worker can continue to use `--gpu-id`.
+
 ### OpenAI-compatible BYOK worker
 
 The API backend is a separate worker process, not an orchestrator integration.
