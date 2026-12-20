@@ -57,7 +57,9 @@ def test_native_request_and_text_retry(worker):
 
 def test_chat_does_not_load_qwen_processor(worker):
     class EngineArgs:
-        def __init__(self, model, revision, trust_remote_code, max_num_seqs):
+        def __init__(
+            self, model, revision, trust_remote_code, max_num_seqs, enable_chunked_prefill
+        ):
             pass
 
     import sys
@@ -76,10 +78,21 @@ def test_chat_does_not_load_qwen_processor(worker):
         manager.load_model(
             "org/model",
             worker.stages[0],
-            dict(worker.vllm_config, revision="commit", max_num_seqs=16, trust_remote_code=False),
+            dict(
+                worker.vllm_config,
+                revision="commit",
+                max_num_seqs=16,
+                trust_remote_code=False,
+                enable_chunked_prefill=False,
+                max_num_batched_tokens=4096,
+            ),
         )
         vllm.LLM.assert_called_once_with(
-            model="org/model", revision="commit", max_num_seqs=16, trust_remote_code=False
+            model="org/model",
+            revision="commit",
+            max_num_seqs=16,
+            trust_remote_code=False,
+            enable_chunked_prefill=False,
         )
         processor.assert_not_called()
         tokenizer.assert_not_called()
@@ -125,6 +138,31 @@ def test_chat_reload():
     assert not m.should_reload_vllm(
         chat, {**chat, "chat_template_kwargs": {"enable_thinking": False}}
     )
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("max_num_batched_tokens", 4096),
+        ("enable_chunked_prefill", False),
+        ("disable_chunked_mm_input", True),
+        ("compilation_config", {"mode": 0, "cudagraph_capture_sizes": [1, 4]}),
+    ],
+)
+def test_optional_engine_settings(key, value):
+    manager = VLLMConfigManager()
+    base = {"model": "org/model", "input_mode": "chat"}
+    configured = {**base, key: value}
+    assert key not in manager.get_vllm_init_params(base)
+    assert key not in manager.get_vllm_init_params({**base, key: None})
+    params = manager.get_vllm_init_params(configured)
+    assert params[key] == value
+    assert manager.should_reload_vllm(base, configured)
+    assert manager.should_reload_vllm(configured, base)
+    assert not manager.should_reload_vllm(configured, {**configured, "batch_size": 128})
+    if key == "compilation_config":
+        params[key]["cudagraph_capture_sizes"].append(8)
+        assert configured[key]["cudagraph_capture_sizes"] == [1, 4]
 
 
 def test_cli_gpu_id_overrides_device_list():

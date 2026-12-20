@@ -255,6 +255,17 @@ orchestrator:
       - "Describe the subject, colors, visible text and spatial arrangement."
 ```
 
+Under `orchestrator.vllm`, `batch_size` controls how many images the worker
+submits per call. `max_num_seqs` caps the number of sequences vLLM can run
+concurrently. `max_num_batched_tokens` sets the token budget per scheduler
+iteration. A batch can span many iterations.
+
+For engines that support them, the worker also forwards `enable_chunked_prefill`,
+`disable_chunked_mm_input` and `compilation_config`. Leave them unset to keep
+vLLM's model-specific defaults. Check the engine startup log for overrides.
+Changing these engine settings requires a reload. Adjusting only `batch_size`
+keeps the engine loaded.
+
 Use template arguments supported by the selected checkpoint. A change to
 `chat_template_kwargs` applies on the next request. Changing the model,
 revision, input mode or engine parameters reloads the model. Keep a separate
