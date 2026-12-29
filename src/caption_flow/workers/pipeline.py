@@ -20,6 +20,18 @@ class CaptionRejectedError(ValueError):
 class StageRequest:
     item: Any
     prompt: str
+    prompt_index: int = 0
+
+
+@dataclass(frozen=True)
+class Rejection:
+    """Diagnostic for one attempt. Excludes prompts, generated text and exceptions."""
+
+    job_id: str
+    stage: str
+    prompt_index: int
+    retry: bool
+    reason: str
 
 
 def stage_context(item: Any) -> dict:
@@ -48,6 +60,7 @@ def _collect_outputs(
     requests: list[StageRequest],
     *,
     retry: bool,
+    rejections: list[Rejection] | None,
 ) -> tuple[dict, set]:
     outputs = defaultdict(list)
     retryable = set()
@@ -58,21 +71,38 @@ def _collect_outputs(
         key = id(request.item)
         if isinstance(response, Exception):
             logger.error(
-                "Generation failed for %s in %s: %s", request.item.item_key, stage.name, response
+                "Generation failed for %s in %s: %s",
+                request.item.item_key,
+                stage.name,
+                type(response).__name__,
             )
             if isinstance(response, CaptionRejectedError):
+                reason = "backend_rejection"
                 retryable.add(key)
-            continue
-        cleaned = policy.process(response)
-        if cleaned is None:
-            retryable.add(key)
+            else:
+                reason = "generation_error"
         else:
-            outputs[key].append(cleaned)
+            decision = policy.evaluate(response)
+            if decision.output is not None:
+                outputs[key].append(decision.output)
+                continue
+            assert decision.reason is not None
+            reason = decision.reason
+            retryable.add(key)
+        if rejections is not None:
+            rejections.append(
+                Rejection(request.item.job_id, stage.name, request.prompt_index, retry, reason)
+            )
     return outputs, retryable
 
 
 def run_caption_pipeline(
-    backend: CaptionBackend, batch: list, stages: list[ProcessingStage], order: list[str]
+    backend: CaptionBackend,
+    batch: list,
+    stages: list[ProcessingStage],
+    order: list[str],
+    *,
+    rejections: list[Rejection] | None = None,
 ) -> tuple[list, int]:
     """Run the same acceptance, retry and stage-progression rules for every backend."""
     active = list(batch)
@@ -90,11 +120,13 @@ def run_caption_pipeline(
         policy = backend._output_policy(stage)
         templates = PromptTemplateManager(stage.prompts)
         requests = [
-            StageRequest(item, prompt)
+            StageRequest(item, prompt, index)
             for item in active
-            for prompt in templates.format_all(stage_context(item))
+            for index, prompt in enumerate(templates.format_all(stage_context(item)))
         ]
-        outputs, retryable = _collect_outputs(backend, stage, policy, requests, retry=False)
+        outputs, retryable = _collect_outputs(
+            backend, stage, policy, requests, retry=False, rejections=rejections
+        )
         if stage.retry_prompt:
             retries = [
                 StageRequest(
@@ -104,7 +136,9 @@ def run_caption_pipeline(
                 for item in active
                 if id(item) in retryable and not outputs[id(item)]
             ]
-            recovered, _ = _collect_outputs(backend, stage, policy, retries, retry=True)
+            recovered, _ = _collect_outputs(
+                backend, stage, policy, retries, retry=True, rejections=rejections
+            )
             outputs.update(recovered)
 
         successful = []

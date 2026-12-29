@@ -54,6 +54,14 @@ def normalize_refusal_markers(value: Any) -> tuple[str, ...]:
 
 
 @dataclass(frozen=True)
+class OutputDecision:
+    """A cleaned caption or the reason it was withheld."""
+
+    output: Optional[str] = None
+    reason: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class OutputPolicy:
     """Shared interpretation of a model's caption output."""
 
@@ -103,23 +111,60 @@ class OutputPolicy:
         return text.strip()
 
     def process(self, text: str) -> Optional[str]:
+        """Compatibility API for callers that only need accepted text."""
+        return self.evaluate(text).output
+
+    def _marker_only_in_ocr(self, text: str) -> bool:
+        """Diagnose a marker in a transcription without relaxing the refusal policy."""
+        try:
+            obj = self._loads(text)
+            if not isinstance(obj, dict):
+                return False
+            found = False
+            for container in (obj, obj.get("compositional_deconstruction")):
+                if not isinstance(container, dict) or not isinstance(
+                    container.get("elements"), list
+                ):
+                    continue
+                for element in container["elements"]:
+                    if not isinstance(element, dict) or element.get("type") != "text":
+                        continue
+                    value = element.get("text")
+                    if isinstance(value, str) and self.is_refusal(value):
+                        found = True
+                        del element["text"]
+            return found and not self.is_refusal(json.dumps(obj, ensure_ascii=False))
+        except (ValueError, RecursionError):
+            return False
+
+    def evaluate(self, text: str) -> OutputDecision:
+        """Return a diagnostic for every rejected response, including failed repairs."""
+        if text is not None and not isinstance(text, str):
+            return OutputDecision(reason="non_text")
         text = self.clean(text)
-        if not text or self.is_refusal(text):
-            return None
+        if not text:
+            return OutputDecision(reason="empty")
+        if self.is_refusal(text):
+            if self.validate_json_output and self._marker_only_in_ocr(text):
+                return OutputDecision(reason="ocr_marker_review")
+            return OutputDecision(reason="refusal_marker")
         if not self.validate_json_output:
-            return escape_surrogates(text)
+            return OutputDecision(output=escape_surrogates(text))
+        return self._evaluate_json(text)
+
+    def _evaluate_json(self, text: str) -> OutputDecision:
         try:
             parsed = self._loads(text)
-        except ValueError as error:
+        except (ValueError, RecursionError) as error:
             if not self.repair_invalid_json_escapes:
                 logger.warning("Rejecting invalid JSON output: %s", error)
-                return None
+                return OutputDecision(reason="invalid_json")
             repaired = self._repair_json_escapes(text)
             try:
                 parsed = self._loads(repaired)
-            except ValueError:
+            except (ValueError, RecursionError):
                 logger.warning("Rejecting invalid JSON output: %s", error)
-                return None
+                return OutputDecision(reason="invalid_json")
             text = repaired
         if self.convert_xyxy_to_yxyx or self.normalize_yxyx_bboxes:
             self._transform_bboxes(parsed)
@@ -131,10 +176,8 @@ class OutputPolicy:
             or self.normalize_yxyx_bboxes
             or self.deduplicate_json_elements
         ):
-            return escape_surrogates(
-                json.dumps(parsed, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-            )
-        return escape_surrogates(text)
+            text = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        return OutputDecision(output=escape_surrogates(text))
 
     @staticmethod
     def _loads(text: str) -> Any:
