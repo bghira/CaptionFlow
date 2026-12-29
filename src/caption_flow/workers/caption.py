@@ -7,7 +7,8 @@ import logging
 import os
 import time
 from collections import defaultdict, deque
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Lock, Thread
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -31,7 +32,7 @@ from ..utils.output_policy import OutputPolicy, validate_response_format
 from ..utils.prompt_template import PromptTemplateManager
 from ..utils.vllm_config import VLLMConfigManager, create_native_sampling_params
 from .base import BaseWorker
-from .pipeline import StageRequest, run_caption_pipeline, stage_context
+from .pipeline import Rejection, StageRequest, run_caption_pipeline, stage_context
 
 logger = logging.getLogger(__name__)
 logger.setLevel(os.environ.get("CAPTIONFLOW_LOG_LEVEL", "INFO").upper())
@@ -196,6 +197,8 @@ class CaptionWorker(BaseWorker):
 
     def __init__(self, config: Dict[str, Any]):
         super().__init__(config)
+        # Only a local worker config can select a filesystem destination.
+        self.rejection_log = Path(config["rejection_log"]) if config.get("rejection_log") else None
         self.output_processing_overrides = dict(config.get("output_processing", {}))
         # Local overrides may inherit validation from the orchestrator. Check
         # their types now and validate the merged policy when stages arrive.
@@ -1092,13 +1095,33 @@ class CaptionWorker(BaseWorker):
         self, batch: List[ProcessingItem]
     ) -> List[Tuple[ProcessingItem, Dict]]:
         """Use the shared caption pipeline with this worker's generation backend."""
+        rejections = [] if self.rejection_log else None
         try:
-            results, failed = run_caption_pipeline(self, batch, self.stages, self.stage_order)
+            results, failed = run_caption_pipeline(
+                self, batch, self.stages, self.stage_order, rejections=rejections
+            )
         finally:
             self._finish_caption_batch()
+        if rejections:
+            self._record_rejections(rejections, {item.job_id for item, _ in results})
         self.items_failed += failed
         self.items_processed += len(results)
         return results
+
+    def _record_rejections(self, records: List[Rejection], accepted: set[str]) -> None:
+        """Append per-attempt reasons after the final stage outcome is known."""
+        if self.rejection_log is None:
+            return
+        try:
+            self.rejection_log.parent.mkdir(parents=True, exist_ok=True)
+            with self.rejection_log.open("a", encoding="utf-8") as log:
+                for record in records:
+                    row = asdict(record)
+                    row["item_accepted"] = record.job_id in accepted
+                    log.write(json.dumps(row) + "\n")
+        except OSError:
+            # A local diagnostics failure must not discard successful generations.
+            logger.exception("Failed to write caption rejection log")
 
     def _finish_caption_batch(self) -> None:
         """Release any backend-local request buffers after success or failure."""

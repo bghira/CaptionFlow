@@ -448,3 +448,118 @@ def test_native_text_only_retry_uses_chat_template_without_multimodal_payload():
     assert processor.apply_chat_template.call_args.args[0] == [
         {"role": "user", "content": [{"type": "text", "text": "Retry"}]}
     ]
+
+
+@pytest.mark.parametrize(
+    "response, reason",
+    [
+        (123, "non_text"),
+        ("<|end|>", "empty"),
+        ("{", "invalid_json"),
+        ("I cannot describe this", "refusal_marker"),
+        ('{"text":"I cannot help"}', "refusal_marker"),
+        ('{"elements":[{"type":"obj","text":"I cannot help"}]}', "refusal_marker"),
+        ('{"elements":[{"type":"text","text":"I cannot help"}]}', "ocr_marker_review"),
+        (
+            '{"elements":[{"type":"text","text":"I cannot help","desc":"I cannot help"}]}',
+            "refusal_marker",
+        ),
+        ('{"elements":[{"type":"text","text":"I cannot help"}]', "refusal_marker"),
+    ],
+)
+def test_reasons_never_accept_a_marker(response, reason):
+    policy = OutputPolicy(validate_json_output=True)
+    decision = policy.evaluate(response)
+    assert decision.output is None and decision.reason == reason
+    assert policy.process(response) is None
+
+
+def test_rejection_log_keeps_attempts_and_final_outcomes(backend, tmp_path):
+    backend.configure(output_processing={"validate_json_output": True}, retry_prompt="Retry")
+    path = tmp_path / "worker" / "events.jsonl"
+    backend.worker.rejection_log = path
+    ocr = {"type": "text", "text": "I cannot describe the private sign"}
+    text = json.dumps({"compositional_deconstruction": {"elements": [ocr]}})
+    backend.respond([text, '{"cut":', '{"valid":true}'], ['{"recovered":true}', ""])
+    batch = [item(i) for i in range(3)]
+    results = backend.worker._process_batch_multi_stage(batch)
+    assert [record.job_id for record, _ in results] == ["job-0", "job-2"]
+    assert backend.worker.items_failed == 1
+    assert "private sign" not in path.read_text()
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    assert events == [
+        dict(
+            job_id="job-0",
+            stage="default",
+            prompt_index=0,
+            retry=False,
+            reason="ocr_marker_review",
+            item_accepted=True,
+        ),
+        dict(
+            job_id="job-1",
+            stage="default",
+            prompt_index=0,
+            retry=False,
+            reason="invalid_json",
+            item_accepted=False,
+        ),
+        dict(
+            job_id="job-1",
+            stage="default",
+            prompt_index=0,
+            retry=True,
+            reason="empty",
+            item_accepted=False,
+        ),
+    ]
+
+
+def test_rejection_log_preserves_prompt_index_without_retrying_success(backend, tmp_path):
+    backend.configure(inference_prompts=["One", "Two"], retry_prompt="Retry")
+    backend.worker.rejection_log = tmp_path / "attempts.jsonl"
+    calls = backend.respond(["Accepted", "I cannot help"])
+    [(image, fields)] = backend.worker._process_batch_multi_stage([item()])
+    assert fields == {"captions": ["Accepted"]}
+    assert calls.call_count == 1
+    event = json.loads(backend.worker.rejection_log.read_text())
+    assert event["job_id"] == image.job_id
+    assert event["prompt_index"] == 1 and event["reason"] == "refusal_marker"
+    assert event["item_accepted"]
+
+
+def test_provider_rejection_and_generation_errors_keep_distinct_retry_rules(backend, tmp_path):
+    from caption_flow.workers.pipeline import CaptionRejectedError
+
+    backend.configure(retry_prompt="Retry")
+    backend.worker.rejection_log = tmp_path / "attempts.jsonl"
+    backend.worker._generate_stage = Mock(
+        side_effect=[[CaptionRejectedError("hidden details"), RuntimeError("private")], ["ok"]]
+    )
+    results = backend.worker._process_batch_multi_stage([item(), item(1)])
+    assert len(results) == 1
+    assert len(backend.worker._generate_stage.call_args.args[1]) == 1
+    lines = backend.worker.rejection_log.read_text().splitlines()
+    assert [json.loads(line)["reason"] for line in lines] == [
+        "backend_rejection",
+        "generation_error",
+    ]
+    assert "hidden details" not in lines[0] and "private" not in lines[1]
+
+
+def test_rejection_log_failure_preserves_successful_items(backend, tmp_path, caplog):
+    backend.configure()
+    backend.worker.rejection_log = tmp_path  # A directory cannot be opened for append.
+    backend.respond(["ok", ""])
+    assert len(backend.worker._process_batch_multi_stage([item(), item(1)])) == 1
+    assert "Failed to write caption rejection log" in caplog.text
+
+
+def test_worker_rejection_log_is_local_only(tmp_path):
+    path = tmp_path / "audit.jsonl"
+    config = {"server": "ws://localhost:8765", "token": "test", "batch_image_processing": False}
+    worker = CaptionWorker(config)
+    worker.vllm_config = {"rejection_log": str(path)}
+    assert worker.rejection_log is None
+    assert CaptionWorker({**config, "rejection_log": str(path)}).rejection_log == path
+    assert not path.exists()

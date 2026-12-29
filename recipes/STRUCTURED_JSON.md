@@ -90,6 +90,39 @@ The optional transforms require `validate_json_output: true`:
 - `deduplicate_json_elements` removes exact duplicates from arrays named
   `elements`, including nested arrays of that name.
 
+## Auditing rejected attempts
+
+To save diagnostics, set a local path in each worker configuration. Use a
+different file per process and retain it with the job records. Logging is
+disabled by default.
+
+```yaml
+worker:
+  rejection_log: ./logs/worker-0-rejections.jsonl
+```
+
+After a completed batch, the worker appends one JSON line per rejected
+response. Each line contains `job_id`, `stage`, zero-based `prompt_index`,
+`retry`, `reason` and `item_accepted`. A retry has its own prompt at index 0.
+An item can succeed through a different prompt or a retry. Count distinct
+jobs with `item_accepted: false` for failures within a batch. Jobs may be
+reassigned across workers. The log excludes prompts, model output, OCR text
+and exception messages. Protect the file because identifiers can be sensitive.
+
+Reasons include `empty`, `non_text`, `invalid_json`, `refusal_marker`,
+`ocr_marker_review`, `backend_rejection` and `generation_error`. With JSON
+validation enabled, a marker confined to the `text` of elements whose type is
+`text` receives `ocr_marker_review`. The check handles both top-level
+`elements` and `compositional_deconstruction.elements`. A marker elsewhere or
+in malformed JSON remains a refusal-marker hit. Both outcomes withhold the
+response and retain the configured retry policy. Neither establishes image
+safety.
+
+The diagnostic log covers generation attempts. Preprocessing failures and
+interrupted batches may have no record. Write errors are logged and leave
+successful captions intact. Python callers can use
+`OutputPolicy.evaluate(text)` to inspect `output` and `reason` directly.
+
 ## Direct vLLM worker
 
 Use a normal GPU worker config and launch with `caption-flow worker --vllm`.
