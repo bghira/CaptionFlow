@@ -327,6 +327,12 @@ vLLM tuning details.
 * webdatasets shards containing full image data; also can be hosted on the hub
 * local folder filled with images; orchestrator will serve the data to workers
 
+The WebDataset orchestrator and workers share metadata only for the same
+dataset and index location. Switching `dataset.metadata_path` selects a fresh
+metadata cache while retaining downloaded TARs. Clear the metadata cache if
+you replace an index in place. Use separate storage and checkpoints for
+different selections, since positions within a shard can change.
+
 For indexed Webshart reads, set `orchestrator.webshart_prefetch_shards: 1` to
 download the next shard in the background while captioning the current one.
 The default is `0` (disabled). This works with both direct vLLM and API workers,
