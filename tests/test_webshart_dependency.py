@@ -1,4 +1,4 @@
-"""The published dependency must support native structured caption round trips."""
+"""Webshart must support structured captions and isolate metadata caches by index."""
 
 import ast
 from pathlib import Path
@@ -6,7 +6,7 @@ from pathlib import Path
 from packaging.requirements import Requirement
 
 
-def test_base_dependency_requires_structured_caption_support():
+def test_base_dependency_requires_webshart_index_cache_isolation():
     setup_path = Path(__file__).resolve().parents[1] / "setup.py"
     tree = ast.parse(setup_path.read_text(encoding="utf-8"))
     dependencies = next(
@@ -22,7 +22,7 @@ def test_base_dependency_requires_structured_caption_support():
         for dependency in dependencies
         if (requirement := Requirement(dependency)).name == "webshart"
     )
-    assert "0.7.0" in requirement.specifier
-    assert "0.5.4" not in requirement.specifier
-    assert "0.6.0" not in requirement.specifier
-    assert "0.8.0" not in requirement.specifier
+    assert "0.9.12" not in requirement.specifier
+    assert "0.9.13" in requirement.specifier
+    assert "0.9.14" in requirement.specifier
+    assert "0.10.0" not in requirement.specifier
