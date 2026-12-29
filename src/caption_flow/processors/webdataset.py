@@ -1,8 +1,6 @@
 """WebDataset processor implementation using webshart TarDataLoader."""
 
 import gc
-import hashlib
-import json
 import logging
 import math
 import os
@@ -28,23 +26,6 @@ from .base import OrchestratorProcessor, ProcessorConfig, WorkerProcessor, WorkR
 
 logger = logging.getLogger(__name__)
 logger.setLevel(os.environ.get("CAPTIONFLOW_LOG_LEVEL", "INFO").upper())
-
-
-def _metadata_cache_dir(root: Path, source: str, metadata: Optional[str]) -> Path:
-    """Webshart 0.7 keys its cache by TAR source alone, even for alternate indexes."""
-
-    def identity(value: Optional[str]) -> Optional[str]:
-        if value is None:
-            return None
-        value = os.fspath(value)
-        if "://" not in value and Path(value).is_dir():
-            return str(Path(value).resolve())
-        return value
-
-    # Scope even the inline case. An older run may have populated the shared
-    # cache with an alternate index. Keep paths and signed URLs out of filenames.
-    key = json.dumps([identity(source), identity(metadata)]).encode()
-    return root / "metadata_cache" / hashlib.sha256(key).hexdigest()
 
 
 class WebDatasetOrchestratorProcessor(OrchestratorProcessor):
@@ -103,9 +84,7 @@ class WebDatasetOrchestratorProcessor(OrchestratorProcessor):
             )
 
             # Enable caching for efficient access
-            self.dataset.enable_metadata_cache(
-                location=str(_metadata_cache_dir(cache_dir, self.dataset_path, metadata_path))
-            )
+            self.dataset.enable_metadata_cache(location=str(cache_dir / "metadata_cache"))
             self.dataset.enable_shard_cache(
                 location=str(cache_dir / "shard_cache"),
                 cache_limit_gb=cfg.get("shard_cache_gb", 10.0),
@@ -783,9 +762,7 @@ class WebDatasetWorkerProcessor(WorkerProcessor):
             )
 
             # Enable caching
-            self.dataset.enable_metadata_cache(
-                location=str(_metadata_cache_dir(cache_dir, self.dataset_path, metadata_path))
-            )
+            self.dataset.enable_metadata_cache(location=str(cache_dir / "metadata_cache"))
             self.dataset.enable_shard_cache(
                 location=(
                     str(cache_dir / "shard_cache" / str(self.gpu_id))

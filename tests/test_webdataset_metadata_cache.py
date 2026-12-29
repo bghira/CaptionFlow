@@ -25,10 +25,10 @@ def test_metadata_cache_tracks_the_index_across_workers_and_orchestrator(tmp_pat
         data = {"filesize": 2, "files": {name: {"offset": 0, "length": 1}}}
         (folder / "part-0000.json").write_text(json.dumps(data))
 
-    # Simulate an earlier run that wrote an alternate selection to the old cache.
-    old = webshart.discover_dataset(str(source), metadata=str(first))
-    old.enable_metadata_cache(location=str(cache / "metadata_cache"))
-    assert old.list_samples_in_shard(0) == ["first.webp"]
+    # Warm the shared cache with one selection before opening the inline index.
+    initial = webshart.discover_dataset(str(source), metadata=str(first))
+    initial.enable_metadata_cache(location=str(cache / "metadata_cache"))
+    assert initial.list_samples_in_shard(0) == ["first.webp"]
 
     monkeypatch.setattr(
         WebDatasetOrchestratorProcessor, "_create_units_background", lambda self: None
