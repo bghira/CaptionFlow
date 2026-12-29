@@ -699,6 +699,14 @@ class TestStorageExporter:
             assert StorageExporter(contents).to_webshart_metadata(metadata_path) == 1
             stored = json.loads(metadata_path.read_text())["files"]["sample.jpg"]["captions"]
             assert stored == (outputs if as_list else [native])
+            if not as_list:
+                count = await LanceStorageExporter(storage).export_shard(
+                    "default", "webshart", metadata_path, webshart_json_caption=True
+                )
+                assert count == 1
+                member = json.loads(metadata_path.read_text())["files"]["sample.jpg"]
+                assert member["captions"] == [native]
+                assert member["json_caption"] == native
         finally:
             await storage.close()
 

@@ -118,6 +118,7 @@ class LanceStorageExporter:
                 output_file,
                 kwargs.get("filename_column", "filename"),
                 kwargs.get("export_column", "captions"),
+                json_caption=kwargs.get("webshart_json_caption", False),
             )
         else:
             raise ValueError(f"Unsupported format: {format}")
@@ -172,6 +173,8 @@ class LanceStorageExporter:
                 results[shard_name] = count
                 logger.info(f"Exported {count} items from shard {shard_name}")
             except Exception as e:
+                if format == "webshart" and kwargs.get("webshart_json_caption"):
+                    raise
                 logger.error(f"Failed to export shard {shard_name}: {e}")
                 results[shard_name] = 0
 
@@ -688,11 +691,16 @@ class StorageExporter:
         metadata_path: Union[str, Path],
         filename_column: str = "filename",
         export_column: str = "captions",
+        *,
+        json_caption: bool = False,
     ) -> int:
         """Store captions in an existing webshart metadata JSON file."""
         if export_column not in self.contents.columns:
             if export_column not in self.contents.output_fields:
                 raise ExportError(f"Column '{export_column}' not found in data")
+
+        if json_caption:
+            return self._write_json_captions(Path(metadata_path), filename_column, export_column)
 
         captions_by_sample = {}
         skipped_no_filename = 0
@@ -750,3 +758,80 @@ class StorageExporter:
         updated = webshart.write_captions_to_metadata(metadata_path, captions_by_sample)
         logger.info(f"Updated {updated} captions in webshart metadata: {metadata_path}")
         return updated
+
+    @staticmethod
+    def _unique_keys(pairs: list) -> dict:
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("Duplicate JSON key")
+        return obj
+
+    def _single_json_caption(self, content: Any, member: str) -> dict:
+        # Lance stores a single output as a one-element list of strings.
+        if isinstance(content, (list, tuple)) and len(content) == 1:
+            content = content[0]
+        if isinstance(content, str):
+            try:
+                content = json.loads(content, object_pairs_hook=self._unique_keys)
+            except ValueError as exc:
+                raise ExportError(f"Invalid JSON caption for {member!r}") from exc
+        if not isinstance(content, dict):
+            raise ExportError(f"Expected one JSON object for {member!r}")
+        return self._serialize_value(content)
+
+    def _read_webshart_index(self, path: Path) -> dict:
+        if not path.is_file():
+            raise ExportError(f"Expected an existing Webshart metadata file: {path}")
+        try:
+            index = json.loads(path.read_bytes(), object_pairs_hook=self._unique_keys)
+        except ValueError as exc:
+            raise ExportError(f"Invalid Webshart metadata: {path}") from exc
+        files = index.get("files") if isinstance(index, dict) else None
+        if not isinstance(files, dict):
+            raise ExportError(f"Expected a Webshart files mapping in {path}")
+        return index
+
+    def _write_json_captions(self, path: Path, filename_column: str, export_column: str) -> int:
+        """Add one object per exact TAR member, leaving legacy captions intact."""
+        index = self._read_webshart_index(path)
+        files = index["files"]
+        updated = 0
+        for row in self.contents.rows:
+            content = row.get(export_column)
+            if content is None or (isinstance(content, (str, list, tuple)) and not content):
+                continue
+            member = row.get(filename_column) or row.get("item_key")
+            if not isinstance(member, str) or not isinstance(files.get(member), dict):
+                raise ExportError(f"Missing exact member in {path.name}: {member!r}")
+            obj = self._single_json_caption(content, member)
+            entry = files[member]
+            if "json_caption" in entry:
+                if json.dumps(entry["json_caption"], sort_keys=True) != json.dumps(
+                    obj, sort_keys=True
+                ):
+                    raise ExportError(f"Conflicting json_caption for {member!r}")
+                continue
+            entry["json_caption"] = obj
+            updated += 1
+
+        if updated:
+            self._replace_index(path, index)
+        return updated
+
+    @staticmethod
+    def _replace_index(path: Path, index: dict) -> None:
+        # Keep the original intact on validation errors or an interrupted write.
+        try:
+            data = json.dumps(index, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            encoded = data.encode("utf-8")
+        except (ValueError, TypeError) as exc:
+            raise ExportError(f"Invalid JSON value in {path.name}") from exc
+        handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+        temporary = Path(handle.name)
+        try:
+            with handle:
+                handle.write(encoded)
+            temporary.chmod(path.stat().st_mode)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)

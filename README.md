@@ -145,6 +145,21 @@ Options:
 * **huggingface_hub**: creates a dataset on Hugging Face Hub, possibly `--private` and `--nsfw` where necessary
 * **all**: creates the directory/file-generating export formats in a specified `--output` directory. prefer a directory here; `webshart` is a special case that expects existing per-shard metadata `.json` files rather than creating new metadata files.
 
+To keep existing `captions` and add a separate native `json_caption` object, run
+
+```sh
+caption-flow export --format webshart --webshart-json-caption \
+  --export-column structured --output ./indexes
+```
+
+The selected column must contain one object per member, either native or
+encoded as JSON. A single Lance list entry is accepted. Missing outputs are
+skipped. The filename column or fallback `item_key` must match the exact
+member path. Conflicting objects and unmatched members stop the export.
+Each shard is replaced atomically. Identical objects are left unchanged, so
+a retry can reuse completed shards. Without the flag the existing `captions`
+export remains the default.
+
 > note: `--output` paths ending in `.json` are treated specially for `webshart`. use a directory for normal multi-format exports and an existing shard metadata JSON file only when intentionally updating a `webshart` shard.
 
 ---
