@@ -1408,6 +1408,7 @@ async def _export_single_format(
     filename_column,
     export_column,
     verbose,
+    webshart_json_caption=False,
 ):
     """Export to a single format."""
     output_path = output or "export"
@@ -1422,6 +1423,7 @@ async def _export_single_format(
             limit=limit,
             filename_column=filename_column,
             export_column=export_column,
+            webshart_json_caption=webshart_json_caption,
         )
         console.print(f"[green]✓ Exported {count:,} items[/green]")
     else:
@@ -1434,6 +1436,7 @@ async def _export_single_format(
             shard_filter=shard_filter,
             filename_column=filename_column,
             export_column=export_column,
+            webshart_json_caption=webshart_json_caption,
         )
 
         total = sum(results.values())
@@ -1476,6 +1479,7 @@ async def _run_export_process(
     stats_only,
     optimize,
     include_empty,
+    webshart_json_caption=False,
 ):
     """Execute the main export process."""
     from .storage.exporter import LanceStorageExporter
@@ -1516,6 +1520,7 @@ async def _run_export_process(
             filename_column,
             export_column,
             verbose,
+            webshart_json_caption=webshart_json_caption,
         )
 
 
@@ -1543,6 +1548,11 @@ async def _run_export_process(
 @click.option("--output", help="Output filename or directory")
 @click.option("--limit", type=int, help="Maximum number of items to export")
 @click.option("--columns", help="Comma-separated list of columns to include")
+@click.option(
+    "--webshart-json-caption",
+    is_flag=True,
+    help="Add one native json_caption object per member while retaining existing captions.",
+)
 @click.option("--export-column", default="captions", help="Column to export (default: captions)")
 @click.option("--filename-column", default="filename", help="Filename column (default: filename)")
 @click.option("--shard", help="Export only specific shard (e.g., 'data-001')")
@@ -1563,6 +1573,7 @@ def export(
     limit: Optional[int],
     columns: Optional[str],
     export_column: str,
+    webshart_json_caption: bool,
     filename_column: str,
     shard: Optional[str],
     shards: Optional[str],
@@ -1579,6 +1590,8 @@ def export(
     """Export caption data to various formats with per-shard support."""
     from .storage.exporter import ExportError
 
+    if webshart_json_caption and format != "webshart":
+        raise click.UsageError("--webshart-json-caption requires --format webshart")
     storage = _validate_export_setup(data_dir)
 
     try:
@@ -1602,6 +1615,7 @@ def export(
                 stats_only,
                 optimize,
                 include_empty,
+                webshart_json_caption=webshart_json_caption,
             )
         )
     except ExportError as e:
